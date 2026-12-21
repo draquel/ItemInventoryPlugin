@@ -162,6 +162,24 @@ EInventoryOperationResult UInventoryComponent::TryReplaceItem(const FGuid& Insta
 	return EInventoryOperationResult::Success;
 }
 
+bool UInventoryComponent::MarkItemChanged(const FGuid& InstanceId)
+{
+	if (!HasMutationAuthority() || !InstanceId.IsValid())
+	{
+		return false;
+	}
+	FInventorySlot* Slot = FindSlotByInstanceId(InstanceId);
+	if (!Slot || !Slot->bIsOccupied)
+	{
+		return false;
+	}
+	InventorySlots.MarkItemDirty(*Slot);
+	OnItemUpdated.Broadcast(Slot->Item, Slot->SlotIndex);
+	MarkDirty();
+	BroadcastChanged();
+	return true;
+}
+
 EInventoryOperationResult UInventoryComponent::TrySplitStack(const FGuid& InstanceId, int32 SplitCount)
 {
 	if (SplitCount <= 0)

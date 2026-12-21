@@ -151,6 +151,12 @@ refuses a client's component the same way.
 
 **TryRemoveItem**: `Count == -1` removes the stack; a count below the stack decrements it; a count above it fails.
 
+**MarkItemChanged** (authority): for a change made in place to a held item's instance fragment
+(`FItemInstance::EditFragment` on the slot's own item). It marks the slot for replication and the inventory for its
+next save and fires `OnItemUpdated` and `OnInventoryChanged`: the rest of what an operation of the inventory's own
+does. False on a client and for an item the inventory does not hold (`ItemInventory.Operations.MarkItemChanged`). The
+vehicle framework's fuel cans change their litres this way.
+
 **TryMoveItem** (to another inventory, or another slot of this one): `ValidateMoveItem` checks both sides before either
 changes (the source's `ValidateRemoveItem`, then the target's check for a copy); then the whole stack leaves the source
 and the copy is added to the target. With no `TargetSlot` (-1) the target's check is `ValidateAddItem` and the copy is
@@ -501,7 +507,9 @@ from `GetOwningPlayer()->GetMousePosition()` with an 8 px offset, `HitTestInvisi
 The item's name, its stat lines and its description. `SetItem(Definition, Item)`; the pure `FormatItemStats` gives the
 lines (weapon damage, speed and critical hits; attribute changes such as "+20 Max Health"; durability, or fuel time for a
 light). Inventory and equipment slots create one as their tooltip and refresh it when their item or its durability
-changes.
+changes. An instance fragment the tooltip has no line of its own for gets one from the fragment's
+`GetFragmentDisplayText` when that is not empty, so a fragment another plugin brings shows its state with no change
+here (a fuel can's "12.0 / 20 L"; `Tooltip.*`).
 
 ### Click-to-Move Interaction Flow
 

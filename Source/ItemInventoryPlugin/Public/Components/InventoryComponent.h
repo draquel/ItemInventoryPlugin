@@ -113,6 +113,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Operations")
 	EInventoryOperationResult TryReplaceItem(const FGuid& InstanceId, const FItemInstance& NewItem);
 
+	/**
+	 * Say that a held item's instance fragment was changed in place: the slot is sent to the clients, the inventory is
+	 * due its next save, and OnItemUpdated and OnInventoryChanged fire. Authority only. The change itself is made on
+	 * the slot's own item through FItemInstance::EditFragment (FindSlotByInstanceId gives the slot), which is what lets
+	 * replication see it (G136); this call is the rest of what an operation of the inventory's own does.
+	 * @param InstanceId The held item that changed
+	 * @return True when the item is held here and was marked; false on a client or for an item this inventory does not hold
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Inventory|Operations")
+	bool MarkItemChanged(const FGuid& InstanceId);
+
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Operations")
 	EInventoryOperationResult TrySplitStack(const FGuid& InstanceId, int32 SplitCount);
 
