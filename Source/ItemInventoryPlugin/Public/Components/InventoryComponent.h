@@ -11,8 +11,10 @@
 class UItemDefinition;
 class UItemDatabaseSubsystem;
 class UItemStorageSubsystem;
+class UContainerComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnInventoryOperationFailed, EInventoryOperationResult, Result);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnInventoryContainerChanged, UContainerComponent*, Container);
 
 /**
  * Manages an inventory of item instances using pre-allocated slots.
@@ -316,6 +318,38 @@ public:
 	/** Binds the slot array to this component and its replication callbacks, before any replication can arrive (G102). */
 	virtual void PostInitProperties() override;
 
+	// -----------------------------------------------------------------------
+	// The container this inventory's player has open (a player's own inventory only)
+	// -----------------------------------------------------------------------
+
+	/**
+	 * The container this inventory's player has open, or null: one at a time. On the server it is what the server opened
+	 * (UContainerComponent::TryOpen); on the player's machine it is what that machine was told. While it is open,
+	 * TryTransferItem moves items between this inventory and the container's.
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Container")
+	UContainerComponent* GetOpenContainer() const;
+
+	/**
+	 * Close the container this inventory's player has open, from the player's machine (the screen was closed). A client
+	 * asks the server; OnContainerClosed follows. Nothing happens with none open.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Inventory|Container")
+	void RequestCloseContainer();
+
+	/** On the player's machine: the server opened a container to this inventory's player. */
+	UPROPERTY(BlueprintAssignable, Category = "Inventory|Events")
+	FOnInventoryContainerChanged OnContainerOpened;
+
+	/**
+	 * On the player's machine: the container is closed to this inventory's player (asked for, walked away, the owner's
+	 * rule, either side gone). The container is null when it no longer exists on this machine.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Inventory|Events")
+	FOnInventoryContainerChanged OnContainerClosed;
+
+	virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -344,12 +378,23 @@ private:
 	UFUNCTION(Server, Reliable)
 	void ServerRPC_RequestTransferItem(UInventoryComponent* Source, const FGuid& InstanceId, UInventoryComponent* Target, int32 TargetSlot);
 
+	UFUNCTION(Server, Reliable)
+	void ServerRPC_RequestCloseContainer();
+
 	// -----------------------------------------------------------------------
 	// Client RPC — notify client of server-side rejection
 	// -----------------------------------------------------------------------
 
 	UFUNCTION(Client, Reliable)
 	void ClientRPC_OperationFailed(EInventoryOperationResult Result);
+
+	/** The server opened a container to this inventory's player. Null when this machine cannot name it: it asks the server to close. */
+	UFUNCTION(Client, Reliable)
+	void ClientRPC_ContainerOpened(UContainerComponent* Container);
+
+	/** The server closed a container to this inventory's player. A notice for a container that is not the one shown changes nothing. */
+	UFUNCTION(Client, Reliable)
+	void ClientRPC_ContainerClosed(UContainerComponent* Container);
 
 	// -----------------------------------------------------------------------
 	// Validation (const, side-effect-free, reusable for client + server)
@@ -461,6 +506,32 @@ private:
 	UItemDatabaseSubsystem* GetItemDatabase() const;
 
 	bool bIsDirty = false;
+
+	// The container's side of opening and closing: UContainerComponent keeps who has it open and tells the player's
+	// inventory, which tells the player's machine.
+	friend class UContainerComponent;
+
+	/** On the server, from the container: it is now open to this inventory's player. The player's machine is told. */
+	void ServerContainerOpened(UContainerComponent* Container);
+
+	/** On the server, from the container: it is now closed to this inventory's player. The player's machine is told. */
+	void ServerContainerClosed(UContainerComponent* Container);
+
+	/** On the server: close the container this inventory's player has open, if any. */
+	void ServerCloseOpenContainer();
+
+	/** On the player's machine: what it was told is open changes, and the events fire. */
+	void ShowContainerOpened(UContainerComponent* Container);
+	void ShowContainerClosed(UContainerComponent* Container);
+
+	/** The container the server has open to this inventory's player; server only. */
+	TWeakObjectPtr<UContainerComponent> ServerOpenContainer;
+
+	/** The container the player's machine was told is open. */
+	TWeakObjectPtr<UContainerComponent> ShownContainer;
+
+	/** True from an opened notice to its closed notice, also when the container itself is gone from this machine since. */
+	bool bContainerShown = false;
 
 	/** The players this inventory is open to (SetOpenTo), by any of their actors; server only. */
 	TArray<TWeakObjectPtr<const AActor>> OpenToRequesters;

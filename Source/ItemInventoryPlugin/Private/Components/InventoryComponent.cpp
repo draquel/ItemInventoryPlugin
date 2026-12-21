@@ -55,6 +55,12 @@ void UInventoryComponent::BeginPlay()
 
 void UInventoryComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// A player's inventory that ends closes the container its player has open.
+	if (HasMutationAuthority())
+	{
+		ServerCloseOpenContainer();
+	}
+
 	// Unregister from storage subsystem (will save if dirty)
 	if (bAutoRegisterStorage && !StorageOwnerId.IsEmpty())
 	{
