@@ -751,6 +751,14 @@ bool UInventoryComponent::SetOpenTo(AActor* Requester, bool bOpen)
 	return true;
 }
 
+void UInventoryComponent::SetReachedOnlyWhenOpened(bool bOnly)
+{
+	if (HasMutationAuthority())
+	{
+		bReachedOnlyWhenOpened = bOnly;
+	}
+}
+
 bool UInventoryComponent::IsReachableBy(const AActor* Requester) const
 {
 	const AActor* Owner = GetOwner();
@@ -759,7 +767,8 @@ bool UInventoryComponent::IsReachableBy(const AActor* Requester) const
 		return false;
 	}
 	const AActor* Player = GetOwnerChainRoot(Requester);
-	if (GetOwnerChainRoot(Owner) == Player)
+	// A container's inventory is nobody's own: the actor it sits on can have an owner (a vehicle's is its driver).
+	if (!bReachedOnlyWhenOpened && GetOwnerChainRoot(Owner) == Player)
 	{
 		return true;
 	}
@@ -1045,8 +1054,24 @@ void UInventoryComponent::BroadcastChanged()
 // Server RPCs
 // ===========================================================================
 
+bool UInventoryComponent::RefusesItsOwnRequests(const TCHAR* Request)
+{
+	if (!bReachedOnlyWhenOpened)
+	{
+		return false;
+	}
+	UE_LOG(LogIIP, Warning, TEXT("%s: the inventory on %s is reached only when opened. A request sent through it is refused."),
+		Request, *GetNameSafe(GetOwner()));
+	ClientRPC_OperationFailed(EInventoryOperationResult::NotAuthorized);
+	return true;
+}
+
 void UInventoryComponent::ServerRPC_RequestRemoveItem_Implementation(const FGuid& InstanceId, int32 Count)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestRemoveItem")))
+	{
+		return;
+	}
 	FInventoryOperationData OpData;
 	if (!ValidateRemoveItem(InstanceId, Count, OpData))
 	{
@@ -1059,6 +1084,10 @@ void UInventoryComponent::ServerRPC_RequestRemoveItem_Implementation(const FGuid
 void UInventoryComponent::ServerRPC_RequestMoveItem_Implementation(const FGuid& InstanceId,
 	UInventoryComponent* Target, int32 TargetSlot)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestMoveItem")))
+	{
+		return;
+	}
 	// G96: the client may name only an inventory its player can reach (its own, or one opened to it).
 	if (Target && !Target->IsReachableBy(GetOwner()))
 	{
@@ -1079,6 +1108,10 @@ void UInventoryComponent::ServerRPC_RequestMoveItem_Implementation(const FGuid& 
 
 void UInventoryComponent::ServerRPC_RequestSplitStack_Implementation(const FGuid& InstanceId, int32 SplitCount)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestSplitStack")))
+	{
+		return;
+	}
 	if (SplitCount <= 0)
 	{
 		ClientRPC_OperationFailed(EInventoryOperationResult::Failed);
@@ -1132,6 +1165,10 @@ void UInventoryComponent::ServerRPC_RequestSplitStack_Implementation(const FGuid
 
 void UInventoryComponent::ServerRPC_RequestMergeStacks_Implementation(const FGuid& SourceId, const FGuid& TargetId)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestMergeStacks")))
+	{
+		return;
+	}
 	FInventorySlot* SourceSlot = FindSlotByInstanceId(SourceId);
 	FInventorySlot* TargetSlot = FindSlotByInstanceId(TargetId);
 
@@ -1170,6 +1207,10 @@ void UInventoryComponent::ServerRPC_RequestMergeStacks_Implementation(const FGui
 
 void UInventoryComponent::ServerRPC_RequestSwapSlots_Implementation(int32 SlotA, int32 SlotB)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestSwapSlots")))
+	{
+		return;
+	}
 	if (SlotA < 0 || SlotA >= InventorySlots.Items.Num() ||
 		SlotB < 0 || SlotB >= InventorySlots.Items.Num())
 	{

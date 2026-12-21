@@ -388,4 +388,121 @@ bool FInventoryAuthorityMoveReachTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ===========================================================================
+// A container's inventory is reached only when opened, whoever owns its actor
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryAuthorityReachedOnlyWhenOpenedTest,
+	"ItemInventory.Authority.ReachedOnlyWhenOpened",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FInventoryAuthorityReachedOnlyWhenOpenedTest::RunTest(const FString& Parameters)
+{
+	using namespace InventoryAuthorityTestHelpers;
+	CGFTesting::FTestGameInstance Game;
+
+	// A chest on an actor that player A's controller owns (a vehicle and its driver), and a second player.
+	AActor* ControllerA = Game.SpawnOwner();
+	AActor* PawnA = Game.SpawnOwner();
+	PawnA->SetOwner(ControllerA);
+	AActor* ControllerB = Game.SpawnOwner();
+	AActor* PawnB = Game.SpawnOwner();
+	PawnB->SetOwner(ControllerB);
+	AActor* ChestActor = Game.SpawnOwner();
+	ChestActor->SetOwner(ControllerA);
+	UInventoryComponent* Chest = MakeInventory(ChestActor, 4);
+
+	TestTrue(TEXT("Unmarked, the chest is its owner's own, as today"), Chest->IsReachableBy(PawnA));
+	TestFalse(TEXT("Unmarked, the chest is not B's"), Chest->IsReachableBy(PawnB));
+
+	Chest->SetReachedOnlyWhenOpened(true);
+	TestTrue(TEXT("The mark is set"), Chest->bReachedOnlyWhenOpened);
+	TestFalse(TEXT("Marked, owning the actor does not reach it"), Chest->IsReachableBy(PawnA));
+	TestFalse(TEXT("Marked, the owner's controller does not reach it either"), Chest->IsReachableBy(ControllerA));
+	TestFalse(TEXT("Marked, B does not reach it"), Chest->IsReachableBy(PawnB));
+
+	TestTrue(TEXT("The server opens it to A"), Chest->SetOpenTo(PawnA, true));
+	TestTrue(TEXT("Marked and opened to A: A reaches it"), Chest->IsReachableBy(PawnA));
+	TestFalse(TEXT("Marked and opened to A: B does not"), Chest->IsReachableBy(PawnB));
+
+	TestTrue(TEXT("The server closes it to A"), Chest->SetOpenTo(PawnA, false));
+	TestFalse(TEXT("Marked and closed again: A does not reach it"), Chest->IsReachableBy(PawnA));
+
+	Chest->SetReachedOnlyWhenOpened(false);
+	TestTrue(TEXT("The mark taken off: the owner's own again"), Chest->IsReachableBy(PawnA));
+
+	// Only the server marks.
+	UInventoryComponent* ClientChest = MakeInventory(Game.SpawnRemoteOwner(), 2);
+	ClientChest->SetReachedOnlyWhenOpened(true);
+	TestFalse(TEXT("A client's component is not marked by a call there"), ClientChest->bReachedOnlyWhenOpened);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryAuthorityMarkedRefusesOwnRequestsTest,
+	"ItemInventory.Authority.MarkedRefusesItsOwnRequests",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FInventoryAuthorityMarkedRefusesOwnRequestsTest::RunTest(const FString& Parameters)
+{
+	using namespace InventoryAuthorityTestHelpers;
+	CGFTesting::FTestGameInstance Game;
+	UItemDatabaseSubsystem* Database = Game.GetSubsystem<UItemDatabaseSubsystem>();
+	if (!TestNotNull(TEXT("The item database"), Database))
+	{
+		return true;
+	}
+	const FPrimaryAssetId Ore = RegisterDefinition(Database, TEXT("MarkedTestOre"), 20);
+
+	// The chest's actor is owned by A's controller, so A's machine can send the chest's own requests.
+	AActor* ControllerA = Game.SpawnOwner();
+	AActor* PawnA = Game.SpawnOwner();
+	PawnA->SetOwner(ControllerA);
+	UInventoryComponent* BagA = MakeInventory(PawnA, 4);
+	AActor* ChestActor = Game.SpawnOwner();
+	ChestActor->SetOwner(ControllerA);
+	UInventoryComponent* Chest = MakeInventory(ChestActor, 4);
+	Chest->SetReachedOnlyWhenOpened(true);
+
+	const FItemInstance First = Database->CreateItemInstance(Ore, 8);
+	const FItemInstance Second = Database->CreateItemInstance(Ore, 3);
+	PlaceItemInSlot(Chest, First, 0);
+	PlaceItemInSlot(Chest, Second, 1);
+
+	auto Unchanged = [&](const TCHAR* What)
+	{
+		const FItemInstance A = Chest->GetItemInSlot(0);
+		const FItemInstance B = Chest->GetItemInSlot(1);
+		TestTrue(FString::Printf(TEXT("%s: slot 0 as it was"), What), A.InstanceId == First.InstanceId && A.StackCount == 8);
+		TestTrue(FString::Printf(TEXT("%s: slot 1 as it was"), What), B.InstanceId == Second.InstanceId && B.StackCount == 3);
+		TestEqual(FString::Printf(TEXT("%s: two stacks in the chest"), What), Chest->GetFilledSlotCount(), 2);
+		TestEqual(FString::Printf(TEXT("%s: nothing in the bag"), What), BagA->GetFilledSlotCount(), 0);
+	};
+
+	AddExpectedMessage(TEXT("is reached only when opened"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 6);
+
+	CGFTesting::FRPCCall(Chest, TEXT("ServerRPC_RequestRemoveItem")).Set(TEXT("InstanceId"), First.InstanceId).Set(TEXT("Count"), 8).Send();
+	Unchanged(TEXT("Remove"));
+	CGFTesting::FRPCCall(Chest, TEXT("ServerRPC_RequestMoveItem")).Set(TEXT("InstanceId"), First.InstanceId).Set(TEXT("Target"), BagA).Set(TEXT("TargetSlot"), -1).Send();
+	Unchanged(TEXT("Move"));
+	CGFTesting::FRPCCall(Chest, TEXT("ServerRPC_RequestSplitStack")).Set(TEXT("InstanceId"), First.InstanceId).Set(TEXT("SplitCount"), 2).Send();
+	Unchanged(TEXT("Split"));
+	CGFTesting::FRPCCall(Chest, TEXT("ServerRPC_RequestMergeStacks")).Set(TEXT("SourceId"), Second.InstanceId).Set(TEXT("TargetId"), First.InstanceId).Send();
+	Unchanged(TEXT("Merge"));
+	CGFTesting::FRPCCall(Chest, TEXT("ServerRPC_RequestSwapSlots")).Set(TEXT("SlotA"), 0).Set(TEXT("SlotB"), 1).Send();
+	Unchanged(TEXT("Swap"));
+
+	// Opened to A, its own requests are still refused: an opened container is moved through the player's own inventory.
+	Chest->SetOpenTo(PawnA, true);
+	CGFTesting::FRPCCall(Chest, TEXT("ServerRPC_RequestRemoveItem")).Set(TEXT("InstanceId"), First.InstanceId).Set(TEXT("Count"), 8).Send();
+	Unchanged(TEXT("Remove while open"));
+
+	// The authority's own calls are game code.
+	TestEqual(TEXT("The server's own TryRemoveItem works on a marked inventory"),
+		Result(Chest->TryRemoveItem(Second.InstanceId, 3)), Result(EInventoryOperationResult::Success));
+	TestEqual(TEXT("One stack is left"), Chest->GetFilledSlotCount(), 1);
+
+	Release(Database, { Ore });
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

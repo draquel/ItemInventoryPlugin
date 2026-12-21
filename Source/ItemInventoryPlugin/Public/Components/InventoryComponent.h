@@ -152,12 +152,30 @@ public:
 	 * The reach rule for a move's target, which the server checks on every client move request (G96): the requester's own
 	 * inventory (this inventory's owner and the requester have the same owner at the top of their owner chains: the same
 	 * player, whether the inventory sits on its pawn, its player state or its controller), or one opened to that player
-	 * with SetOpenTo. An inventory with no owner is reachable by no one.
+	 * with SetOpenTo. An inventory with no owner is reachable by no one, and one that is reached only when opened
+	 * (bReachedOnlyWhenOpened) is nobody's own: only SetOpenTo lets a player in.
 	 * @param Requester The actor whose inventory the stack leaves (the move request's source owner)
 	 * @return True if the requester may move items into this inventory
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Access")
 	bool IsReachableBy(const AActor* Requester) const;
+
+	/**
+	 * True for an inventory that is reached only when opened (a container's): owning its actor does not make it a
+	 * player's own, so IsReachableBy answers yes only for a player it was opened to with SetOpenTo, and the server refuses
+	 * every request a client sends through this inventory itself (remove, move, split, merge, swap). A vehicle's trunk is
+	 * one: the vehicle's owner is its driver, who must not reach the trunk by driving. The server reads it; it is not
+	 * replicated.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory|Access")
+	bool bReachedOnlyWhenOpened = false;
+
+	/**
+	 * Set or clear bReachedOnlyWhenOpened. Server only: a call on a client changes nothing.
+	 * @param bOnly True when only SetOpenTo lets a player in
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Inventory|Access")
+	void SetReachedOnlyWhenOpened(bool bOnly);
 
 	// -----------------------------------------------------------------------
 	// Queries
@@ -302,6 +320,15 @@ private:
 
 	/** True where the inventory's state may change: the owner has authority, or there is no owner (a bare component). */
 	bool HasMutationAuthority() const;
+
+	/**
+	 * The first check of every request a client sends through this inventory itself: an inventory that is reached only
+	 * when opened refuses it (NotAuthorized to the sender, a server log), because only the owner of its actor can send
+	 * one and owning the actor gives no reach.
+	 * @param Request The request's name, for the log
+	 * @return True when the request was refused
+	 */
+	bool RefusesItsOwnRequests(const TCHAR* Request);
 
 	/** Check if item passes tag filters */
 	bool PassesTagFilter(const FItemInstance& Item) const;
