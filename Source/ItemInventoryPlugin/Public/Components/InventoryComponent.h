@@ -102,6 +102,34 @@ public:
 	EInventoryOperationResult TryMoveItem(const FGuid& InstanceId, UInventoryComponent* TargetInventory, int32 TargetSlot = -1);
 
 	/**
+	 * Move a whole stack between two inventories this inventory's player can reach: its own and a container's opened to
+	 * it, in either direction, or two slots of one of them. Call it on the player's own inventory: a client's request
+	 * travels through this component, which that client owns, so the source can be an inventory the client does not own
+	 * (a container's). Everything is validated before anything changes.
+	 *
+	 * What the target slot holds decides the step:
+	 * - no slot named (under 0): as TryMoveItem, onto the target's stacks and then its empty slots; an item with
+	 *   instance fragments takes the first empty slot and never joins a stack; within one inventory there is nothing to do
+	 * - the stack's own slot: nothing to do
+	 * - an empty slot: the stack goes there
+	 * - the same item, where the whole count fits one stack and neither item has instance fragments: the two merge
+	 * - anything else: the two exchange slots, each keeping its instance id and fragments, when each inventory can take
+	 *   the other's item (tag filter, weight, stack size)
+	 *
+	 * A client sends the request to the server, which also requires both inventories to be reachable by this inventory's
+	 * owner (IsReachableBy) and answers NotAuthorized through OnOperationFailed otherwise. The authority's own call is
+	 * game code and moves between any inventories.
+	 * @param Source     The inventory that holds the stack
+	 * @param InstanceId The stack to move
+	 * @param Target     Where it goes (may be Source)
+	 * @param TargetSlot A slot of Target, or under 0 for none named
+	 * @return Success (Pending on a client); ItemNotFound (no inventory, or Source does not hold the id), InvalidSlot,
+	 *         InsufficientSpace, FilterRejected, WeightExceeded or StackFull otherwise (nothing changes)
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Inventory|Operations")
+	EInventoryOperationResult TryTransferItem(UInventoryComponent* Source, const FGuid& InstanceId, UInventoryComponent* Target, int32 TargetSlot = -1);
+
+	/**
 	 * Put NewItem where the stack InstanceId is, in one step: the stack leaves and NewItem takes its slot. Validated
 	 * whole first (NewItem passes the filters, fits one stack, and the weight after the exchange is allowed), so nothing
 	 * changes on a refusal. Authority only, like TryAddItem: equipping from the inventory uses it to put the item it
@@ -292,6 +320,9 @@ private:
 	UFUNCTION(Server, Reliable)
 	void ServerRPC_RequestSwapSlots(int32 SlotA, int32 SlotB);
 
+	UFUNCTION(Server, Reliable)
+	void ServerRPC_RequestTransferItem(UInventoryComponent* Source, const FGuid& InstanceId, UInventoryComponent* Target, int32 TargetSlot);
+
 	// -----------------------------------------------------------------------
 	// Client RPC — notify client of server-side rejection
 	// -----------------------------------------------------------------------
@@ -349,6 +380,44 @@ private:
 	void Internal_AddItemAtSlot(const FItemInstance& Item, int32 Slot);
 	/** Remove the stack here and add it to Target (at TargetSlot when one is given), after ValidateMoveItem. */
 	void Internal_MoveItem(const FGuid& InstanceId, UInventoryComponent* Target, int32 TargetSlot);
+
+	/** What a validated transfer does: ValidateTransfer decides it, ExecuteTransfer does it. */
+	struct FTransferPlan
+	{
+		enum class EStep : uint8
+		{
+			/** The stack is where it was asked to go. */
+			Nothing,
+			/** The stack leaves its slot for the target: an empty slot, a stack it joins whole, or no slot named. */
+			Move,
+			/** The stack and the item in the target slot take each other's slot. */
+			Exchange
+		};
+
+		EStep Step = EStep::Nothing;
+		int32 SourceSlot = INDEX_NONE;
+		/** The slot of the target, or INDEX_NONE for a move with no slot named. */
+		int32 TargetSlot = INDEX_NONE;
+	};
+
+	/**
+	 * TryTransferItem's predicate, run by the caller and again by the request on the server: what the transfer would do,
+	 * or why it cannot be done. Reads both inventories and changes neither.
+	 * @return Success with OutPlan filled, or the refusal
+	 */
+	static EInventoryOperationResult ValidateTransfer(const UInventoryComponent* Source, const FGuid& InstanceId,
+		const UInventoryComponent* Target, int32 TargetSlot, FTransferPlan& OutPlan);
+
+	/** Do what ValidateTransfer decided, in one step on the authority. */
+	static void ExecuteTransfer(UInventoryComponent* Source, const FGuid& InstanceId, UInventoryComponent* Target,
+		const FTransferPlan& Plan);
+
+	/**
+	 * One side of an exchange between two inventories: this inventory can hold Incoming in the slot Outgoing leaves
+	 * (tag filter, stack size, and the weight once Outgoing is gone).
+	 * @param OutResult The refusal, when the answer is no
+	 */
+	bool CanTakeInExchange(const FItemInstance& Incoming, const FItemInstance& Outgoing, EInventoryOperationResult& OutResult) const;
 	void Internal_RemoveItem(const FGuid& InstanceId, int32 Count);
 	void Internal_ClearSlot(int32 SlotIndex);
 
