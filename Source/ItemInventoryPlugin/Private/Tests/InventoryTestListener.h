@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
 #include "Components/ContainerComponent.h"
+#include "Components/InventoryComponent.h"
 #include "Types/CGFCommonEnums.h"
 #include "InventoryTestListener.generated.h"
 
@@ -31,6 +32,12 @@ public:
 	int32 Opened = 0;
 	int32 Closed = 0;
 
+	/** What a container reported, in order: "+Name" opened to a player, "-Name" closed. */
+	TArray<FString> Uses;
+
+	/** Set: this player's inventory asks to close as soon as it is told a container opened (a screen that refuses). */
+	TWeakObjectPtr<UInventoryComponent> CloseWhenShown;
+
 	UFUNCTION()
 	void OnChanged()
 	{
@@ -47,6 +54,10 @@ public:
 	void OnContainerShown(UContainerComponent* Container)
 	{
 		Shown.Add(TEXT("+") + GetNameSafe(Container));
+		if (UInventoryComponent* Bag = CloseWhenShown.Get())
+		{
+			Bag->RequestCloseContainer();
+		}
 	}
 
 	UFUNCTION()
@@ -59,11 +70,13 @@ public:
 	void OnUseOpened(UContainerComponent* Container, AActor* PlayerPawn)
 	{
 		++Opened;
+		Uses.Add(TEXT("+") + GetNameSafe(Container));
 	}
 
 	UFUNCTION()
 	void OnUseClosed(UContainerComponent* Container, AActor* PlayerPawn)
 	{
 		++Closed;
+		Uses.Add(TEXT("-") + GetNameSafe(Container));
 	}
 };

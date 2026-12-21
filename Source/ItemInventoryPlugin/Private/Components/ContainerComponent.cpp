@@ -179,9 +179,14 @@ bool UContainerComponent::TryOpen(AActor* PlayerPawn)
 	OpenUses.Add(Use);
 	UpdateTick();
 
-	Bag->ServerContainerOpened(this);
+	// The owner's listeners first: a screen on the server's own machine can refuse and ask to close in answer to the
+	// notice, and the closing must follow the opening for every listener.
 	OnOpened.Broadcast(this, PlayerPawn);
-	return true;
+	if (IsOpenTo(PlayerPawn))
+	{
+		Bag->ServerContainerOpened(this);
+	}
+	return IsOpenTo(PlayerPawn);
 }
 
 void UContainerComponent::Close(AActor* PlayerPawn)

@@ -131,6 +131,20 @@ void UInventoryPanelWidget::RebuildSlots()
 	}
 }
 
+void UInventoryPanelWidget::SetPanelTitle(const FText& Title)
+{
+	PanelTitle = Title;
+	if (TitleText)
+	{
+		TitleText->SetText(Title);
+	}
+}
+
+FText UInventoryPanelWidget::GetShownTitle() const
+{
+	return TitleText ? TitleText->GetText() : FText::GetEmpty();
+}
+
 void UInventoryPanelWidget::RefreshAllSlots()
 {
 	for (UInventorySlotWidget* SlotWidget : SlotWidgets)

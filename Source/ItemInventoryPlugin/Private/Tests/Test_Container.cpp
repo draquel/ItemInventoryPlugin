@@ -562,6 +562,35 @@ bool FContainerTwoPlayersTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+CONTAINER_TEST(FContainerRefusedByTheScreenTest, "RefusedByTheScreen")
+bool FContainerRefusedByTheScreenTest::RunTest(const FString& Parameters)
+{
+	using namespace ContainerTestHelpers;
+	CGFTesting::FTestGameInstance Game;
+	FChest Chest(Game, Origin, TEXT("Chest"));
+
+	// The server's own player, whose screen answers the opened notice by asking to close (a driver's screen does).
+	APlayerController* Host = Game.World->SpawnActor<APlayerController>();
+	if (!TestNotNull(TEXT("The host's controller"), Host))
+	{
+		return true;
+	}
+	Host->Player = NewObject<ULocalPlayer>(GEngine);
+	FPlayer A(Game, Near, Host);
+	FListener Heard;
+	Heard.Hear(Chest.Container);
+	Heard.Hear(A.Bag);
+	Heard->CloseWhenShown = A.Bag;
+
+	TestFalse(TEXT("TryOpen says it is not open"), Chest.Container->TryOpen(A.Pawn));
+	TestEqual(TEXT("Nobody has it open"), Chest.Container->GetOpenCount(), 0);
+	TestFalse(TEXT("Its inventory is not reachable"), Chest.Inventory->IsReachableBy(A.Pawn));
+	TestNull(TEXT("The bag has nothing open"), A.Bag->GetOpenContainer());
+	TestEqual(TEXT("The owner heard the opening, then the closing"), Joined(Heard->Uses), FString(TEXT("+Chest -Chest")));
+	TestEqual(TEXT("The screen heard the opening, then the closing"), Joined(Heard->Shown), FString(TEXT("+Chest -Chest")));
+	return true;
+}
+
 #undef CONTAINER_TEST
 
 #endif // WITH_AUTOMATION_TESTS

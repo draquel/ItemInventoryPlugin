@@ -65,4 +65,27 @@ bool FInventoryPanelFollowsSlotCountTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryPanelTitleTest,
+	"ItemInventory.Panel.Title",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FInventoryPanelTitleTest::RunTest(const FString& Parameters)
+{
+	CGFTesting::FTestGameInstance Game;
+	UInventoryPanelWidget* Panel = CreateWidget<UInventoryPanelWidget>(Game.World, UInventoryPanelWidget::StaticClass());
+	if (!TestNotNull(TEXT("The panel"), Panel))
+	{
+		return true;
+	}
+
+	// Set before the panel has built anything (a widget made without a player builds on its first use).
+	Panel->SetPanelTitle(FText::FromString(TEXT("Trunk  0 / 12")));
+	Panel->InitPanel(nullptr, 0);
+	TestEqual(TEXT("A title set before the panel was built is shown"), Panel->GetShownTitle().ToString(), FString(TEXT("Trunk  0 / 12")));
+
+	Panel->SetPanelTitle(FText::FromString(TEXT("Trunk  1 / 12")));
+	TestEqual(TEXT("A title set afterwards is shown"), Panel->GetShownTitle().ToString(), FString(TEXT("Trunk  1 / 12")));
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

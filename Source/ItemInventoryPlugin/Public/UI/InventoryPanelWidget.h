@@ -68,6 +68,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "InventoryPanel")
 	void RefreshAllSlots();
 
+	/**
+	 * Sets the title at the top of the panel (PanelTitle), now or when the panel builds.
+	 * @param Title the text to show
+	 */
+	UFUNCTION(BlueprintCallable, Category = "InventoryPanel")
+	void SetPanelTitle(const FText& Title);
+
+	/** @return The title the panel shows (empty before it has built) */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "InventoryPanel")
+	FText GetShownTitle() const;
+
 	/** @return How many slot widgets the panel shows */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "InventoryPanel")
 	int32 GetSlotWidgetCount() const { return SlotWidgets.Num(); }

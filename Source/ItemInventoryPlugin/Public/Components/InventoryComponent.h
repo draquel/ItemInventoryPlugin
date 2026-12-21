@@ -530,6 +530,9 @@ private:
 	/** The container the player's machine was told is open. */
 	TWeakObjectPtr<UContainerComponent> ShownContainer;
 
+	/** Whether a notice to the player's machine has somewhere to go (see the body). */
+	bool HasPlayerMachineToTell() const;
+
 	/** True from an opened notice to its closed notice, also when the container itself is gone from this machine since. */
 	bool bContainerShown = false;
 

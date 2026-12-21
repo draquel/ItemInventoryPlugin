@@ -55,6 +55,14 @@ void UInventoryComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 	Super::OnComponentDestroyed(bDestroyingHierarchy);
 }
 
+bool UInventoryComponent::HasPlayerMachineToTell() const
+{
+	// On a server a pawn its player just let go of has no connection: a notice sent to it reaches nobody and the
+	// engine warns. With no server at all the notice runs on this machine.
+	const AActor* Owner = GetOwner();
+	return Owner && (Owner->GetNetMode() == NM_Standalone || Owner->GetNetConnection() != nullptr);
+}
+
 void UInventoryComponent::ServerContainerOpened(UContainerComponent* Container)
 {
 	ServerOpenContainer = Container;
@@ -64,7 +72,7 @@ void UInventoryComponent::ServerContainerOpened(UContainerComponent* Container)
 	{
 		ShowContainerOpened(Container);
 	}
-	else
+	else if (HasPlayerMachineToTell())
 	{
 		ClientRPC_ContainerOpened(Container);
 	}
@@ -81,7 +89,7 @@ void UInventoryComponent::ServerContainerClosed(UContainerComponent* Container)
 	{
 		ShowContainerClosed(Container);
 	}
-	else
+	else if (HasPlayerMachineToTell())
 	{
 		ClientRPC_ContainerClosed(Container);
 	}
