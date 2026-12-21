@@ -76,6 +76,83 @@ void UInventoryComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 	DOREPLIFETIME(UInventoryComponent, InventorySlots);
 }
 
+bool UInventoryComponent::SetMaxSlots(int32 NewMaxSlots, TArray<FItemInstance>& OutOverflow)
+{
+	if (!HasMutationAuthority() || NewMaxSlots < 0)
+	{
+		return false;
+	}
+	MaxSlots = NewMaxSlots;
+	TArray<FInventorySlot>& Slots = InventorySlots.Items;
+	const int32 OldCount = Slots.Num();
+	if (NewMaxSlots == OldCount)
+	{
+		return true;
+	}
+
+	if (NewMaxSlots > OldCount)
+	{
+		Slots.SetNum(NewMaxSlots);
+		for (int32 Index = OldCount; Index < NewMaxSlots; ++Index)
+		{
+			Slots[Index].SlotIndex = Index;
+			Slots[Index].bIsOccupied = false;
+			InventorySlots.MarkItemDirty(Slots[Index]);
+		}
+	}
+	else
+	{
+		// Each item in a slot that goes takes the first empty slot that stays, in slot order; the rest is handed back.
+		int32 NextEmpty = 0;
+		for (int32 Index = NewMaxSlots; Index < OldCount; ++Index)
+		{
+			if (!Slots[Index].bIsOccupied)
+			{
+				continue;
+			}
+			while (NextEmpty < NewMaxSlots && Slots[NextEmpty].bIsOccupied)
+			{
+				++NextEmpty;
+			}
+			if (NextEmpty < NewMaxSlots)
+			{
+				Slots[NextEmpty].Item = Slots[Index].Item;
+				Slots[NextEmpty].bIsOccupied = true;
+				InventorySlots.MarkItemDirty(Slots[NextEmpty]);
+				OnItemMoved.Broadcast(Slots[NextEmpty].Item, Index, NextEmpty);
+			}
+			else
+			{
+				OutOverflow.Add(Slots[Index].Item);
+				OnItemRemoved.Broadcast(Slots[Index].Item, Index);
+			}
+		}
+		// A fast array is told of a removal as a whole.
+		Slots.SetNum(NewMaxSlots);
+		InventorySlots.MarkArrayDirty();
+	}
+
+	MarkDirty();
+	BroadcastChanged();
+	return true;
+}
+
+int32 UInventoryComponent::GetSlotCount() const
+{
+	return InventorySlots.Items.Num();
+}
+
+void UInventoryComponent::OnRep_InventorySlots()
+{
+	// A slot's removal is reported before the slot leaves the array (the fast array's PreReplicatedRemove), so whoever
+	// listened then read the old size. Say so once more now that the array is as the server has it.
+	if (InventorySlots.Items.Num() != NotifiedSlotCount)
+	{
+		NotifiedSlotCount = InventorySlots.Items.Num();
+		OnInventoryChanged.Broadcast();
+	}
+}
+
 // ===========================================================================
 // Operations
 // ===========================================================================
@@ -1267,6 +1344,8 @@ void UInventoryComponent::SetupReplicationCallbacks()
 		{
 			OnItemAdded.Broadcast(Slot.Item, Slot.SlotIndex);
 		}
+		// Added slots are in the array by now: listeners read the size the server has.
+		NotifiedSlotCount = InventorySlots.Items.Num();
 		OnInventoryChanged.Broadcast();
 	};
 

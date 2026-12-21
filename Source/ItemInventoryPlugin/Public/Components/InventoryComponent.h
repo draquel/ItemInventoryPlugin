@@ -34,8 +34,29 @@ public:
 	// Configuration
 	// -----------------------------------------------------------------------
 
+	/**
+	 * How many slots the inventory has. The server makes them when play begins and SetMaxSlots changes them after; a
+	 * client is sent the slots and not this number, so on a client read GetSlotCount.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory|Config")
 	int32 MaxSlots = 20;
+
+	/**
+	 * Change the number of slots. Server only. A larger size adds empty slots at the end and moves nothing; a smaller
+	 * size removes slots from the end: an item in a slot that goes takes the first empty slot that stays, in slot order,
+	 * and what has no slot left is taken out and handed back whole (instance id, count, fragments) for the caller to
+	 * place. Clients are sent the change; OnInventoryChanged fires once when the size changed. Before play began it can
+	 * size an inventory too: BeginPlay then makes the slots it finds asked for.
+	 * @param NewMaxSlots  The new size, 0 or more
+	 * @param OutOverflow  The items that no longer fit are appended, in slot order
+	 * @return False on a client or for a size under 0 (nothing changes)
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Inventory|Config")
+	bool SetMaxSlots(int32 NewMaxSlots, TArray<FItemInstance>& OutOverflow);
+
+	/** @return The number of slots this machine has: MaxSlots on the server once play began, the slots received on a client */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Queries")
+	int32 GetSlotCount() const;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory|Config")
 	float MaxWeight = 0.0f;
@@ -65,7 +86,7 @@ public:
 	// State
 	// -----------------------------------------------------------------------
 
-	UPROPERTY(Replicated)
+	UPROPERTY(ReplicatedUsing = OnRep_InventorySlots)
 	FInventorySlotArray InventorySlots;
 
 	// -----------------------------------------------------------------------
@@ -425,6 +446,13 @@ private:
 
 	/** Set up FFastArraySerializer replication callbacks */
 	void SetupReplicationCallbacks();
+
+	/** On a client, after a change to the slots was applied: reports a size the per-slot callbacks could not (a removal). */
+	UFUNCTION()
+	void OnRep_InventorySlots();
+
+	/** The number of slots a client's listeners were last told of with the array as the server has it. */
+	int32 NotifiedSlotCount = 0;
 
 	// -----------------------------------------------------------------------
 	// Helpers

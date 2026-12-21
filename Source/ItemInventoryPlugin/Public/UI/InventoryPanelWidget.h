@@ -18,7 +18,9 @@ class UTextBlock;
  *
  * Shows a grid of inventory slots starting from StartSlotIndex
  * (typically after the hotbar slots). Toggle-visible when the
- * player opens the inventory UI.
+ * player opens the inventory UI. It shows the slots its machine has
+ * (UInventoryComponent::GetSlotCount: a client is sent the slots, not
+ * MaxSlots) and builds its grid again when their number changes.
  */
 UCLASS(BlueprintType, Blueprintable)
 class ITEMINVENTORYPLUGIN_API UInventoryPanelWidget : public UUserWidget
@@ -66,6 +68,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "InventoryPanel")
 	void RefreshAllSlots();
 
+	/** @return How many slot widgets the panel shows */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "InventoryPanel")
+	int32 GetSlotWidgetCount() const { return SlotWidgets.Num(); }
+
 	/** Set the held (grabbed) highlight on a specific inventory slot. */
 	UFUNCTION(BlueprintCallable, Category = "InventoryPanel")
 	void SetSlotHeld(int32 InSlotIndex, bool bHeld);
@@ -87,6 +93,13 @@ protected:
 
 private:
 	void BuildWidgetTree();
+
+	/** Make one slot widget per slot of the bound inventory from the start slot on, replacing what was there. */
+	void RebuildSlots();
+
+	/** The bound inventory changed: the grid is built again when its number of slots is no longer what was built. */
+	UFUNCTION()
+	void HandleInventoryChanged();
 
 	UFUNCTION()
 	void HandleChildSlotClicked(int32 ChildSlotIndex, UInventoryComponent* Inventory);
@@ -113,4 +126,7 @@ private:
 	TObjectPtr<UInventoryComponent> BoundInventory;
 
 	int32 CachedStartSlot = 9;
+
+	/** The bound inventory's number of slots when the grid was built. */
+	int32 BuiltSlotCount = 0;
 };
