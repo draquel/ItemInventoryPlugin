@@ -139,6 +139,21 @@ FText UItemTooltipWidget::FormatItemStats(const UItemDefinition* Definition, con
 			Lines.Add(FString::Printf(TEXT("Durability %d / %d"), FMath::RoundToInt(Current), FMath::RoundToInt(Durability->MaxDurability)));
 		}
 	}
+	// An instance fragment with no line of its own above (another plugin's, such as the litres in a can) shows what it
+	// says for itself; one with nothing to say adds no line.
+	const bool bDurabilityShown = Definition->FindFragment<UItemFragment_Durability>() != nullptr;
+	for (const UItemInstanceFragment* Fragment : Item.InstanceFragments)
+	{
+		if (!Fragment || (bDurabilityShown && Fragment->IsA<UInstanceFragment_DurabilityState>()))
+		{
+			continue;
+		}
+		const FText Own = Fragment->GetFragmentDisplayText();
+		if (!Own.IsEmpty())
+		{
+			Lines.Add(Own.ToString());
+		}
+	}
 	return FText::FromString(FString::Join(Lines, TEXT("\n")));
 }
 
