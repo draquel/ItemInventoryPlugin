@@ -128,7 +128,7 @@ behaviour differs by configuration (`MaxSlots` 20, `MaxWeight` 0 = unlimited, `A
 ### Slot Pre-Allocation
 
 On the authority, `BeginPlay` creates `MaxSlots` empty `FInventorySlot` entries in `InventorySlots`
-(`FInventorySlotArray`) and marks each for replication. The array never grows or shrinks; operations fill and clear
+(`FInventorySlotArray`) and marks each for replication. The array never grows or shrinks (but for `SetMaxSlots`, "Containers" below); operations fill and clear
 slots, so slot indices are stable. A client never builds its own slots: the server's arrive with the component, in
 slot order and before the client's `BeginPlay`, already holding whatever items were there (G102: the client's
 `BeginPlay` used to allocate its own slots, the server's unmarked slots replicated only after the first change and landed
@@ -172,7 +172,8 @@ A target is reachable when its owner and the requester have the same actor at th
 player: its pawn's, its player state's and its controller's inventories are all its own), or when the server opened it
 to that player with `SetOpenTo(Requester, true)` (authority only, not replicated; `SetOpenTo(Requester, false)` closes
 it). The game layer opens a container on the interaction that shows it and closes it when it is closed or out of reach;
-no container in the game layer moves items by `TryMoveItem` today (chests burst world items, the campsite and the
+a vehicle's trunk is the first a player moves items into and out of by hand (`UContainerComponent`, "Containers"
+below; chests burst world items, the campsite and the
 dungeon door add and remove in place). The client does not predict reach (it cannot see the server's open marks): its
 `TryMoveItem` returns `Pending` and the refusal arrives through `OnOperationFailed`. The authority's own `TryMoveItem`
 is game code and moves between any inventories.
@@ -194,8 +195,71 @@ and deep copies of the instance fragments.
 Queries: `HasItem`, `GetItemCount`, `FindItemsByTag`, `GetItemInSlot`, `GetCurrentWeight` (computed on demand from the
 definitions), `GetFilledSlotCount`, `CanAcceptItem`, `FindFirstEmptySlot`, `FindSlotIndexByInstanceId` (Blueprint) and
 `FindSlotByInstanceId` (C++). Events: `OnItemAdded`, `OnItemRemoved`, `OnItemMoved`, `OnItemUpdated`,
-`OnInventoryChanged`, and `OnOperationFailed` on a client whose request the server refused.
+`OnInventoryChanged`, and `OnOperationFailed` on a client whose request the server refused; `OnContainerOpened` and
+`OnContainerClosed` are in "Containers" below.
 
+### Containers
+
+A container is an inventory a player opens, on another actor: a vehicle's trunk is the first (the vehicle system
+plan's P5a, D316 to D320, 2026-12-21). `UContainerComponent` (`Components/ContainerComponent.h`) sits beside the
+inventory on the same actor. It holds no items; it decides who may move them. Nothing in it names a vehicle: any actor
+with an inventory becomes a container by adding the component, and the character's container screen
+(`CHARACTER_SYSTEM.md`, "The container screen") shows it.
+
+**Reached only when opened.** The component marks its inventory (`SetReachedOnlyWhenOpened`, the replicated
+`bReachedOnlyWhenOpened`), which changes G96's rule for that inventory in two ways. `IsReachableBy` answers yes only for
+a player the server opened it to: sharing the top of the owner chain no longer counts, so the player who owns the actor
+is let in no sooner than anybody else. And the server refuses, with `NotAuthorized` and a log line, every request a
+client sends through the marked inventory itself (remove, move, split, merge, swap), even from a player it is open to:
+items leave and enter it only by `TryTransferItem` below, sent through the player's own inventory. A vehicle's owner is
+its driver's controller while it drives, so without the mark the driver's machine could empty a trunk at speed. An
+inventory without the mark behaves as before (`ItemInventory.Authority.ReachedOnlyWhenOpened`,
+`ItemInventory.Authority.MarkedRefusesItsOwnRequests`).
+
+**Opening** is the server's (`TryOpen(PlayerPawn)`, called by the interaction that shows the container). `CanOpen`
+gives the answer and its reason: the pawn has an inventory of its own (`FindOwnInventory`: the pawn's, else its
+controller's or its player state's), the container's inventory has slots, the pawn is within `OpenReachCm` (300) of
+the container's place (`SetPlace`: a point on a component of its actor; the actor's own location with none), and the
+owner's rule allows it (`UseRule`, a function the owning actor sets, asked with the pawn; none is yes). Then the
+inventory is opened to the pawn (`SetOpenTo`), `OnOpened` is broadcast on the server, and the player's machine is told
+through the player's own inventory (`OnContainerOpened`, a reliable client RPC; `GetOpenContainer` reads it on either
+machine). A player has one container open at a time: opening a second closes the first.
+
+**Closing.** `Close(PlayerPawn)`, `CloseAll()`, the player's own request (`RequestCloseContainer` on its inventory),
+and the container's check of everybody it is open to (`RefreshOpenUses`, four times a second and only while somebody
+has it open): the pawn is gone or was replaced, it is farther than `CloseReachCm` (400; more than the opening reach, so
+a player at the edge does not open and close in turns), or the rule says no. The component's and the player
+inventory's end close too. A close removes the open mark, broadcasts `OnClosed` and tells the player's machine
+(`OnContainerClosed`). A server tells only a pawn that a player's machine drives. Who has a container open is known on
+the server alone; other players see the items change (`ItemInventory.Container.*`).
+
+**TryTransferItem** `(Source, InstanceId, Target, TargetSlot = -1)`, called on the player's own inventory, is the one
+request for every move between an open container and the player, and inside the container. A client sends it and
+returns `Pending`; the server refuses with `NotAuthorized` unless both inventories are reachable by the requester (its
+own, or one opened to it), then checks the whole move before anything changes (`ValidateTransfer`), in this order:
+
+1. The stack is in the source, else `ItemNotFound` (two players asking for one stack: the second finds it gone).
+2. With no slot named: inside one inventory there is nothing to do; an item without instance fragments is added as
+   `TryAddItem` adds, onto stacks of its kind and then into empty slots (`InsufficientSpace` when the whole count does
+   not fit); an item with instance fragments takes the first empty slot and never joins a stack, so a fuel can keeps
+   its litres.
+3. With a slot: out of range is `InvalidSlot`; an empty slot takes the stack; a stack of the same item takes it when
+   neither has instance fragments and the whole count fits (a merge, as G94's).
+4. Any other occupied slot: the two items exchange places, across the inventories or inside one. Between two
+   inventories each must pass the other's tag filters and each inventory's weight after the exchange must be allowed
+   (`FilterRejected`, `WeightExceeded`); an exchange that leaves an inventory no heavier is never refused for weight.
+
+A refusal changes nothing and reaches the requesting machine through `OnOperationFailed` on the player's own
+inventory. The item instance itself moves, so its fragments arrive as they left. Whole stacks only: nothing here
+splits one. Moves are not predicted: a client's panel changes when the server's slots arrive. The authority's own call
+is game code and moves between any inventories (`ItemInventory.Transfer.*`).
+
+**SetMaxSlots** `(NewMaxSlots, OutOverflow)` (authority) changes an inventory's size after play began, which
+"Slot Pre-Allocation" above otherwise never does. More slots are added empty. With fewer, the items in the
+slots that go take the empty slots that stay, in slot order, and what no longer fits is returned in `OutOverflow`: removed from the inventory and
+the caller's to place (the trunk drops it as world items). `GetSlotCount` is the size on every machine; a client's
+`OnInventoryChanged` fires when the size it received changes, and `UInventoryPanelWidget` rebuilds its slots then
+(`ItemInventory.Operations.Resize`, `ItemInventory.Panel.FollowsSlotCount`).
 ### Validation and Server RPCs
 
 The server never trusts the client's check (code review decision D-CR16). Remove and move share const predicates,
@@ -406,10 +470,16 @@ replication runs, G135 and G136), `Serialization.*`,
 `Storage.Blob.LocalRoundTrip`, `Storage.Remote.*` (G93, against a minimal HTTP server on a socket in the process, port
 18093, or a closed port: a save returns at once and reports later, retries after 503s, the last of overlapping saves lands and
 a load queued behind them reads it), `Storage.Subsystem.*` (SaveAll returns at once against an unreachable server and
-re-dirties on failure; the local backend saves and loads before returning), `ItemInventory.Loot.Distribution` (rolled counts against the entry weights), `Crafting.*`, `Tooltip.*`.
+re-dirties on failure; the local backend saves and loads before returning), `ItemInventory.Loot.Distribution` (rolled counts against the entry weights), `Crafting.*`, `Tooltip.*`,
+`Container.*` (opening and its refusals, one container a player, each way it closes, the notices on the player's
+machine), `Transfer.*` (put, take, rearrange, merge, exchange, each refusal changing nothing, an item's fragments
+after a move, two players and one stack), `Authority.ReachedOnlyWhenOpened` and
+`Authority.MarkedRefusesItsOwnRequests`, `Operations.Resize`, `Panel.*` (the title, a panel that follows its
+inventory's size).
 Replication over a real connection (a dedicated server and a client in PIE: an add, a move and its refusal, a stack's
 count changed in place, a bag item's fragment changed and written back, a chest's first replication) is the game
-module's `VoxelEngine.Replication.Framework`, run by the in-editor gate.
+module's `VoxelEngine.Replication.Framework`, run by the in-editor gate; a container over a real connection (a
+vehicle's trunk between a dedicated server and two clients) is its `VoxelEngine.Replication.Trunk`.
 
 ---
 
@@ -490,6 +560,8 @@ UBorder (dark background, configurable padding)
 ```
 
 `InitPanel(UInventoryComponent*, int32 StartSlot)` creates the slots and relays their delegates like the hotbar.
+`SetPanelTitle` sets the title line ("Inventory" by default; the character's container screen puts a container's name
+and count there), and the panel builds its slots again when its inventory's size changes (`SetMaxSlots`).
 `SetSlotHeld(int32 InSlotIndex, bool)` converts the inventory index to the panel's (`InSlotIndex - CachedStartSlot`).
 
 ### UItemCursorWidget
