@@ -11,8 +11,10 @@
 class UItemDefinition;
 class UItemDatabaseSubsystem;
 class UItemStorageSubsystem;
+class UContainerComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnInventoryOperationFailed, EInventoryOperationResult, Result);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnInventoryContainerChanged, UContainerComponent*, Container);
 
 /**
  * Manages an inventory of item instances using pre-allocated slots.
@@ -34,8 +36,29 @@ public:
 	// Configuration
 	// -----------------------------------------------------------------------
 
+	/**
+	 * How many slots the inventory has. The server makes them when play begins and SetMaxSlots changes them after; a
+	 * client is sent the slots and not this number, so on a client read GetSlotCount.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory|Config")
 	int32 MaxSlots = 20;
+
+	/**
+	 * Change the number of slots. Server only. A larger size adds empty slots at the end and moves nothing; a smaller
+	 * size removes slots from the end: an item in a slot that goes takes the first empty slot that stays, in slot order,
+	 * and what has no slot left is taken out and handed back whole (instance id, count, fragments) for the caller to
+	 * place. Clients are sent the change; OnInventoryChanged fires once when the size changed. Before play began it can
+	 * size an inventory too: BeginPlay then makes the slots it finds asked for.
+	 * @param NewMaxSlots  The new size, 0 or more
+	 * @param OutOverflow  The items that no longer fit are appended, in slot order
+	 * @return False on a client or for a size under 0 (nothing changes)
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Inventory|Config")
+	bool SetMaxSlots(int32 NewMaxSlots, TArray<FItemInstance>& OutOverflow);
+
+	/** @return The number of slots this machine has: MaxSlots on the server once play began, the slots received on a client */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Queries")
+	int32 GetSlotCount() const;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory|Config")
 	float MaxWeight = 0.0f;
@@ -65,7 +88,7 @@ public:
 	// State
 	// -----------------------------------------------------------------------
 
-	UPROPERTY(Replicated)
+	UPROPERTY(ReplicatedUsing = OnRep_InventorySlots)
 	FInventorySlotArray InventorySlots;
 
 	// -----------------------------------------------------------------------
@@ -100,6 +123,34 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Inventory|Operations")
 	EInventoryOperationResult TryMoveItem(const FGuid& InstanceId, UInventoryComponent* TargetInventory, int32 TargetSlot = -1);
+
+	/**
+	 * Move a whole stack between two inventories this inventory's player can reach: its own and a container's opened to
+	 * it, in either direction, or two slots of one of them. Call it on the player's own inventory: a client's request
+	 * travels through this component, which that client owns, so the source can be an inventory the client does not own
+	 * (a container's). Everything is validated before anything changes.
+	 *
+	 * What the target slot holds decides the step:
+	 * - no slot named (under 0): as TryMoveItem, onto the target's stacks and then its empty slots; an item with
+	 *   instance fragments takes the first empty slot and never joins a stack; within one inventory there is nothing to do
+	 * - the stack's own slot: nothing to do
+	 * - an empty slot: the stack goes there
+	 * - the same item, where the whole count fits one stack and neither item has instance fragments: the two merge
+	 * - anything else: the two exchange slots, each keeping its instance id and fragments, when each inventory can take
+	 *   the other's item (tag filter, weight, stack size)
+	 *
+	 * A client sends the request to the server, which also requires both inventories to be reachable by this inventory's
+	 * owner (IsReachableBy) and answers NotAuthorized through OnOperationFailed otherwise. The authority's own call is
+	 * game code and moves between any inventories.
+	 * @param Source     The inventory that holds the stack
+	 * @param InstanceId The stack to move
+	 * @param Target     Where it goes (may be Source)
+	 * @param TargetSlot A slot of Target, or under 0 for none named
+	 * @return Success (Pending on a client); ItemNotFound (no inventory, or Source does not hold the id), InvalidSlot,
+	 *         InsufficientSpace, FilterRejected, WeightExceeded or StackFull otherwise (nothing changes)
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Inventory|Operations")
+	EInventoryOperationResult TryTransferItem(UInventoryComponent* Source, const FGuid& InstanceId, UInventoryComponent* Target, int32 TargetSlot = -1);
 
 	/**
 	 * Put NewItem where the stack InstanceId is, in one step: the stack leaves and NewItem takes its slot. Validated
@@ -152,12 +203,30 @@ public:
 	 * The reach rule for a move's target, which the server checks on every client move request (G96): the requester's own
 	 * inventory (this inventory's owner and the requester have the same owner at the top of their owner chains: the same
 	 * player, whether the inventory sits on its pawn, its player state or its controller), or one opened to that player
-	 * with SetOpenTo. An inventory with no owner is reachable by no one.
+	 * with SetOpenTo. An inventory with no owner is reachable by no one, and one that is reached only when opened
+	 * (bReachedOnlyWhenOpened) is nobody's own: only SetOpenTo lets a player in.
 	 * @param Requester The actor whose inventory the stack leaves (the move request's source owner)
 	 * @return True if the requester may move items into this inventory
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Access")
 	bool IsReachableBy(const AActor* Requester) const;
+
+	/**
+	 * True for an inventory that is reached only when opened (a container's): owning its actor does not make it a
+	 * player's own, so IsReachableBy answers yes only for a player it was opened to with SetOpenTo, and the server refuses
+	 * every request a client sends through this inventory itself (remove, move, split, merge, swap). A vehicle's trunk is
+	 * one: the vehicle's owner is its driver, who must not reach the trunk by driving. The server reads it; it is not
+	 * replicated.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inventory|Access")
+	bool bReachedOnlyWhenOpened = false;
+
+	/**
+	 * Set or clear bReachedOnlyWhenOpened. Server only: a call on a client changes nothing.
+	 * @param bOnly True when only SetOpenTo lets a player in
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Inventory|Access")
+	void SetReachedOnlyWhenOpened(bool bOnly);
 
 	// -----------------------------------------------------------------------
 	// Queries
@@ -249,6 +318,38 @@ public:
 	/** Binds the slot array to this component and its replication callbacks, before any replication can arrive (G102). */
 	virtual void PostInitProperties() override;
 
+	// -----------------------------------------------------------------------
+	// The container this inventory's player has open (a player's own inventory only)
+	// -----------------------------------------------------------------------
+
+	/**
+	 * The container this inventory's player has open, or null: one at a time. On the server it is what the server opened
+	 * (UContainerComponent::TryOpen); on the player's machine it is what that machine was told. While it is open,
+	 * TryTransferItem moves items between this inventory and the container's.
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Inventory|Container")
+	UContainerComponent* GetOpenContainer() const;
+
+	/**
+	 * Close the container this inventory's player has open, from the player's machine (the screen was closed). A client
+	 * asks the server; OnContainerClosed follows. Nothing happens with none open.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Inventory|Container")
+	void RequestCloseContainer();
+
+	/** On the player's machine: the server opened a container to this inventory's player. */
+	UPROPERTY(BlueprintAssignable, Category = "Inventory|Events")
+	FOnInventoryContainerChanged OnContainerOpened;
+
+	/**
+	 * On the player's machine: the container is closed to this inventory's player (asked for, walked away, the owner's
+	 * rule, either side gone). The container is null when it no longer exists on this machine.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Inventory|Events")
+	FOnInventoryContainerChanged OnContainerClosed;
+
+	virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -274,12 +375,26 @@ private:
 	UFUNCTION(Server, Reliable)
 	void ServerRPC_RequestSwapSlots(int32 SlotA, int32 SlotB);
 
+	UFUNCTION(Server, Reliable)
+	void ServerRPC_RequestTransferItem(UInventoryComponent* Source, const FGuid& InstanceId, UInventoryComponent* Target, int32 TargetSlot);
+
+	UFUNCTION(Server, Reliable)
+	void ServerRPC_RequestCloseContainer();
+
 	// -----------------------------------------------------------------------
 	// Client RPC — notify client of server-side rejection
 	// -----------------------------------------------------------------------
 
 	UFUNCTION(Client, Reliable)
 	void ClientRPC_OperationFailed(EInventoryOperationResult Result);
+
+	/** The server opened a container to this inventory's player. Null when this machine cannot name it: it asks the server to close. */
+	UFUNCTION(Client, Reliable)
+	void ClientRPC_ContainerOpened(UContainerComponent* Container);
+
+	/** The server closed a container to this inventory's player. A notice for a container that is not the one shown changes nothing. */
+	UFUNCTION(Client, Reliable)
+	void ClientRPC_ContainerClosed(UContainerComponent* Container);
 
 	// -----------------------------------------------------------------------
 	// Validation (const, side-effect-free, reusable for client + server)
@@ -303,6 +418,15 @@ private:
 	/** True where the inventory's state may change: the owner has authority, or there is no owner (a bare component). */
 	bool HasMutationAuthority() const;
 
+	/**
+	 * The first check of every request a client sends through this inventory itself: an inventory that is reached only
+	 * when opened refuses it (NotAuthorized to the sender, a server log), because only the owner of its actor can send
+	 * one and owning the actor gives no reach.
+	 * @param Request The request's name, for the log
+	 * @return True when the request was refused
+	 */
+	bool RefusesItsOwnRequests(const TCHAR* Request);
+
 	/** Check if item passes tag filters */
 	bool PassesTagFilter(const FItemInstance& Item) const;
 
@@ -322,6 +446,44 @@ private:
 	void Internal_AddItemAtSlot(const FItemInstance& Item, int32 Slot);
 	/** Remove the stack here and add it to Target (at TargetSlot when one is given), after ValidateMoveItem. */
 	void Internal_MoveItem(const FGuid& InstanceId, UInventoryComponent* Target, int32 TargetSlot);
+
+	/** What a validated transfer does: ValidateTransfer decides it, ExecuteTransfer does it. */
+	struct FTransferPlan
+	{
+		enum class EStep : uint8
+		{
+			/** The stack is where it was asked to go. */
+			Nothing,
+			/** The stack leaves its slot for the target: an empty slot, a stack it joins whole, or no slot named. */
+			Move,
+			/** The stack and the item in the target slot take each other's slot. */
+			Exchange
+		};
+
+		EStep Step = EStep::Nothing;
+		int32 SourceSlot = INDEX_NONE;
+		/** The slot of the target, or INDEX_NONE for a move with no slot named. */
+		int32 TargetSlot = INDEX_NONE;
+	};
+
+	/**
+	 * TryTransferItem's predicate, run by the caller and again by the request on the server: what the transfer would do,
+	 * or why it cannot be done. Reads both inventories and changes neither.
+	 * @return Success with OutPlan filled, or the refusal
+	 */
+	static EInventoryOperationResult ValidateTransfer(const UInventoryComponent* Source, const FGuid& InstanceId,
+		const UInventoryComponent* Target, int32 TargetSlot, FTransferPlan& OutPlan);
+
+	/** Do what ValidateTransfer decided, in one step on the authority. */
+	static void ExecuteTransfer(UInventoryComponent* Source, const FGuid& InstanceId, UInventoryComponent* Target,
+		const FTransferPlan& Plan);
+
+	/**
+	 * One side of an exchange between two inventories: this inventory can hold Incoming in the slot Outgoing leaves
+	 * (tag filter, stack size, and the weight once Outgoing is gone).
+	 * @param OutResult The refusal, when the answer is no
+	 */
+	bool CanTakeInExchange(const FItemInstance& Incoming, const FItemInstance& Outgoing, EInventoryOperationResult& OutResult) const;
 	void Internal_RemoveItem(const FGuid& InstanceId, int32 Count);
 	void Internal_ClearSlot(int32 SlotIndex);
 
@@ -330,6 +492,13 @@ private:
 	/** Set up FFastArraySerializer replication callbacks */
 	void SetupReplicationCallbacks();
 
+	/** On a client, after a change to the slots was applied: reports a size the per-slot callbacks could not (a removal). */
+	UFUNCTION()
+	void OnRep_InventorySlots();
+
+	/** The number of slots a client's listeners were last told of with the array as the server has it. */
+	int32 NotifiedSlotCount = 0;
+
 	// -----------------------------------------------------------------------
 	// Helpers
 	// -----------------------------------------------------------------------
@@ -337,6 +506,35 @@ private:
 	UItemDatabaseSubsystem* GetItemDatabase() const;
 
 	bool bIsDirty = false;
+
+	// The container's side of opening and closing: UContainerComponent keeps who has it open and tells the player's
+	// inventory, which tells the player's machine.
+	friend class UContainerComponent;
+
+	/** On the server, from the container: it is now open to this inventory's player. The player's machine is told. */
+	void ServerContainerOpened(UContainerComponent* Container);
+
+	/** On the server, from the container: it is now closed to this inventory's player. The player's machine is told. */
+	void ServerContainerClosed(UContainerComponent* Container);
+
+	/** On the server: close the container this inventory's player has open, if any. */
+	void ServerCloseOpenContainer();
+
+	/** On the player's machine: what it was told is open changes, and the events fire. */
+	void ShowContainerOpened(UContainerComponent* Container);
+	void ShowContainerClosed(UContainerComponent* Container);
+
+	/** The container the server has open to this inventory's player; server only. */
+	TWeakObjectPtr<UContainerComponent> ServerOpenContainer;
+
+	/** The container the player's machine was told is open. */
+	TWeakObjectPtr<UContainerComponent> ShownContainer;
+
+	/** Whether a notice to the player's machine has somewhere to go (see the body). */
+	bool HasPlayerMachineToTell() const;
+
+	/** True from an opened notice to its closed notice, also when the container itself is gone from this machine since. */
+	bool bContainerShown = false;
 
 	/** The players this inventory is open to (SetOpenTo), by any of their actors; server only. */
 	TArray<TWeakObjectPtr<const AActor>> OpenToRequesters;

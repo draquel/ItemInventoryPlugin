@@ -55,6 +55,12 @@ void UInventoryComponent::BeginPlay()
 
 void UInventoryComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// A player's inventory that ends closes the container its player has open.
+	if (HasMutationAuthority())
+	{
+		ServerCloseOpenContainer();
+	}
+
 	// Unregister from storage subsystem (will save if dirty)
 	if (bAutoRegisterStorage && !StorageOwnerId.IsEmpty())
 	{
@@ -74,6 +80,83 @@ void UInventoryComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(UInventoryComponent, InventorySlots);
+}
+
+bool UInventoryComponent::SetMaxSlots(int32 NewMaxSlots, TArray<FItemInstance>& OutOverflow)
+{
+	if (!HasMutationAuthority() || NewMaxSlots < 0)
+	{
+		return false;
+	}
+	MaxSlots = NewMaxSlots;
+	TArray<FInventorySlot>& Slots = InventorySlots.Items;
+	const int32 OldCount = Slots.Num();
+	if (NewMaxSlots == OldCount)
+	{
+		return true;
+	}
+
+	if (NewMaxSlots > OldCount)
+	{
+		Slots.SetNum(NewMaxSlots);
+		for (int32 Index = OldCount; Index < NewMaxSlots; ++Index)
+		{
+			Slots[Index].SlotIndex = Index;
+			Slots[Index].bIsOccupied = false;
+			InventorySlots.MarkItemDirty(Slots[Index]);
+		}
+	}
+	else
+	{
+		// Each item in a slot that goes takes the first empty slot that stays, in slot order; the rest is handed back.
+		int32 NextEmpty = 0;
+		for (int32 Index = NewMaxSlots; Index < OldCount; ++Index)
+		{
+			if (!Slots[Index].bIsOccupied)
+			{
+				continue;
+			}
+			while (NextEmpty < NewMaxSlots && Slots[NextEmpty].bIsOccupied)
+			{
+				++NextEmpty;
+			}
+			if (NextEmpty < NewMaxSlots)
+			{
+				Slots[NextEmpty].Item = Slots[Index].Item;
+				Slots[NextEmpty].bIsOccupied = true;
+				InventorySlots.MarkItemDirty(Slots[NextEmpty]);
+				OnItemMoved.Broadcast(Slots[NextEmpty].Item, Index, NextEmpty);
+			}
+			else
+			{
+				OutOverflow.Add(Slots[Index].Item);
+				OnItemRemoved.Broadcast(Slots[Index].Item, Index);
+			}
+		}
+		// A fast array is told of a removal as a whole.
+		Slots.SetNum(NewMaxSlots);
+		InventorySlots.MarkArrayDirty();
+	}
+
+	MarkDirty();
+	BroadcastChanged();
+	return true;
+}
+
+int32 UInventoryComponent::GetSlotCount() const
+{
+	return InventorySlots.Items.Num();
+}
+
+void UInventoryComponent::OnRep_InventorySlots()
+{
+	// A slot's removal is reported before the slot leaves the array (the fast array's PreReplicatedRemove), so whoever
+	// listened then read the old size. Say so once more now that the array is as the server has it.
+	if (InventorySlots.Items.Num() != NotifiedSlotCount)
+	{
+		NotifiedSlotCount = InventorySlots.Items.Num();
+		OnInventoryChanged.Broadcast();
+	}
 }
 
 // ===========================================================================
@@ -751,6 +834,14 @@ bool UInventoryComponent::SetOpenTo(AActor* Requester, bool bOpen)
 	return true;
 }
 
+void UInventoryComponent::SetReachedOnlyWhenOpened(bool bOnly)
+{
+	if (HasMutationAuthority())
+	{
+		bReachedOnlyWhenOpened = bOnly;
+	}
+}
+
 bool UInventoryComponent::IsReachableBy(const AActor* Requester) const
 {
 	const AActor* Owner = GetOwner();
@@ -759,7 +850,8 @@ bool UInventoryComponent::IsReachableBy(const AActor* Requester) const
 		return false;
 	}
 	const AActor* Player = GetOwnerChainRoot(Requester);
-	if (GetOwnerChainRoot(Owner) == Player)
+	// A container's inventory is nobody's own: the actor it sits on can have an owner (a vehicle's is its driver).
+	if (!bReachedOnlyWhenOpened && GetOwnerChainRoot(Owner) == Player)
 	{
 		return true;
 	}
@@ -1045,8 +1137,24 @@ void UInventoryComponent::BroadcastChanged()
 // Server RPCs
 // ===========================================================================
 
+bool UInventoryComponent::RefusesItsOwnRequests(const TCHAR* Request)
+{
+	if (!bReachedOnlyWhenOpened)
+	{
+		return false;
+	}
+	UE_LOG(LogIIP, Warning, TEXT("%s: the inventory on %s is reached only when opened. A request sent through it is refused."),
+		Request, *GetNameSafe(GetOwner()));
+	ClientRPC_OperationFailed(EInventoryOperationResult::NotAuthorized);
+	return true;
+}
+
 void UInventoryComponent::ServerRPC_RequestRemoveItem_Implementation(const FGuid& InstanceId, int32 Count)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestRemoveItem")))
+	{
+		return;
+	}
 	FInventoryOperationData OpData;
 	if (!ValidateRemoveItem(InstanceId, Count, OpData))
 	{
@@ -1059,6 +1167,10 @@ void UInventoryComponent::ServerRPC_RequestRemoveItem_Implementation(const FGuid
 void UInventoryComponent::ServerRPC_RequestMoveItem_Implementation(const FGuid& InstanceId,
 	UInventoryComponent* Target, int32 TargetSlot)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestMoveItem")))
+	{
+		return;
+	}
 	// G96: the client may name only an inventory its player can reach (its own, or one opened to it).
 	if (Target && !Target->IsReachableBy(GetOwner()))
 	{
@@ -1079,6 +1191,10 @@ void UInventoryComponent::ServerRPC_RequestMoveItem_Implementation(const FGuid& 
 
 void UInventoryComponent::ServerRPC_RequestSplitStack_Implementation(const FGuid& InstanceId, int32 SplitCount)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestSplitStack")))
+	{
+		return;
+	}
 	if (SplitCount <= 0)
 	{
 		ClientRPC_OperationFailed(EInventoryOperationResult::Failed);
@@ -1132,6 +1248,10 @@ void UInventoryComponent::ServerRPC_RequestSplitStack_Implementation(const FGuid
 
 void UInventoryComponent::ServerRPC_RequestMergeStacks_Implementation(const FGuid& SourceId, const FGuid& TargetId)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestMergeStacks")))
+	{
+		return;
+	}
 	FInventorySlot* SourceSlot = FindSlotByInstanceId(SourceId);
 	FInventorySlot* TargetSlot = FindSlotByInstanceId(TargetId);
 
@@ -1170,6 +1290,10 @@ void UInventoryComponent::ServerRPC_RequestMergeStacks_Implementation(const FGui
 
 void UInventoryComponent::ServerRPC_RequestSwapSlots_Implementation(int32 SlotA, int32 SlotB)
 {
+	if (RefusesItsOwnRequests(TEXT("ServerRPC_RequestSwapSlots")))
+	{
+		return;
+	}
 	if (SlotA < 0 || SlotA >= InventorySlots.Items.Num() ||
 		SlotB < 0 || SlotB >= InventorySlots.Items.Num())
 	{
@@ -1226,6 +1350,8 @@ void UInventoryComponent::SetupReplicationCallbacks()
 		{
 			OnItemAdded.Broadcast(Slot.Item, Slot.SlotIndex);
 		}
+		// Added slots are in the array by now: listeners read the size the server has.
+		NotifiedSlotCount = InventorySlots.Items.Num();
 		OnInventoryChanged.Broadcast();
 	};
 

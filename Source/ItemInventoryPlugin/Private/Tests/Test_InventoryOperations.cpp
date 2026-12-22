@@ -1,6 +1,8 @@
 #include "Misc/AutomationTest.h"
 #include "Components/InventoryComponent.h"
 #include "Types/CGFItemTypes.h"
+#include "Testing/CGFTestGameInstance.h"
+#include "InventoryTestListener.h"
 
 #if WITH_AUTOMATION_TESTS
 
@@ -630,6 +632,120 @@ bool FInventoryQuery_DirtyTracking::RunTest(const FString& Parameters)
 	TestTrue("Dirty after remove", Comp->IsDirty());
 
 	InventoryTestHelpers::CleanupInventory(Comp);
+	return true;
+}
+
+// ===========================================================================
+// SetMaxSlots: an inventory's size after play began
+// ===========================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryResizeTest,
+	"ItemInventory.Operations.Resize",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FInventoryResizeTest::RunTest(const FString& Parameters)
+{
+	using namespace InventoryTestHelpers;
+
+	UInventoryComponent* Inv = CreateTestInventory(4);
+	UInventoryTestListener* Listener = NewObject<UInventoryTestListener>();
+	Listener->AddToRoot();
+	Inv->OnInventoryChanged.AddDynamic(Listener, &UInventoryTestListener::OnChanged);
+
+	const FItemInstance First = CreateTestItem(TEXT("ResizeA"), 3);
+	const FItemInstance Last = CreateTestItem(TEXT("ResizeB"), 7);
+	PlaceItemInSlot(Inv, First, 0);
+	PlaceItemInSlot(Inv, Last, 3);
+	TArray<FItemInstance> Overflow;
+	auto Holds = [Inv](int32 Slot, const FItemInstance& Item)
+	{
+		const FItemInstance There = Inv->GetItemInSlot(Slot);
+		return There.InstanceId == Item.InstanceId && There.StackCount == Item.StackCount;
+	};
+
+	TestEqual(TEXT("Four slots to start"), Inv->GetSlotCount(), 4);
+
+	// Larger: two more empty slots, nothing moved.
+	TestTrue(TEXT("To 6"), Inv->SetMaxSlots(6, Overflow));
+	if (!TestEqual(TEXT("To 6: six slots"), Inv->GetSlotCount(), 6) || !TestEqual(TEXT("To 6: six in the array"), Inv->InventorySlots.Items.Num(), 6))
+	{
+		Listener->RemoveFromRoot();
+		CleanupInventory(Inv);
+		return true;
+	}
+	TestEqual(TEXT("To 6: MaxSlots follows"), Inv->MaxSlots, 6);
+	TestTrue(TEXT("To 6: the items are where they were"), Holds(0, First) && Holds(3, Last));
+	TestEqual(TEXT("To 6: two stacks"), Inv->GetFilledSlotCount(), 2);
+	TestEqual(TEXT("To 6: the new slots know their index"), Inv->InventorySlots.Items[5].SlotIndex, 5);
+	TestFalse(TEXT("To 6: the new slots are empty"), Inv->InventorySlots.Items[4].bIsOccupied || Inv->InventorySlots.Items[5].bIsOccupied);
+	TestEqual(TEXT("To 6: nothing handed back"), Overflow.Num(), 0);
+	TestEqual(TEXT("To 6: one change event"), Listener->Changed, 1);
+
+	// Smaller, with room for everything: the item in a slot that goes takes the first empty slot that stays.
+	TestTrue(TEXT("To 2"), Inv->SetMaxSlots(2, Overflow));
+	TestEqual(TEXT("To 2: two slots"), Inv->GetSlotCount(), 2);
+	TestTrue(TEXT("To 2: both items kept, in order"), Holds(0, First) && Holds(1, Last));
+	TestEqual(TEXT("To 2: nothing handed back"), Overflow.Num(), 0);
+	TestEqual(TEXT("To 2: one change event"), Listener->Changed, 2);
+
+	// Smaller than what it holds: the rest is handed back whole.
+	TestTrue(TEXT("To 1"), Inv->SetMaxSlots(1, Overflow));
+	TestEqual(TEXT("To 1: one slot"), Inv->GetSlotCount(), 1);
+	TestTrue(TEXT("To 1: slot 0 kept its item"), Holds(0, First));
+	TestEqual(TEXT("To 1: one item handed back"), Overflow.Num(), 1);
+	if (Overflow.Num() == 1)
+	{
+		TestTrue(TEXT("To 1: the item handed back has its id and count"),
+			Overflow[0].InstanceId == Last.InstanceId && Overflow[0].StackCount == 7);
+	}
+	TestEqual(TEXT("To 1: one change event"), Listener->Changed, 3);
+
+	// To nothing: handed back after what the caller already holds.
+	TestTrue(TEXT("To 0"), Inv->SetMaxSlots(0, Overflow));
+	TestEqual(TEXT("To 0: no slots"), Inv->GetSlotCount(), 0);
+	TestEqual(TEXT("To 0: both items handed back by now"), Overflow.Num(), 2);
+	if (Overflow.Num() == 2)
+	{
+		TestTrue(TEXT("To 0: the second is slot 0's item"), Overflow[1].InstanceId == First.InstanceId && Overflow[1].StackCount == 3);
+	}
+	TestEqual(TEXT("To 0: one change event"), Listener->Changed, 4);
+
+	// The size it has: done, and no event.
+	TestTrue(TEXT("To 0 again"), Inv->SetMaxSlots(0, Overflow));
+	TestEqual(TEXT("To 0 again: no event"), Listener->Changed, 4);
+
+	// Under nothing: refused.
+	TestFalse(TEXT("To -1 is refused"), Inv->SetMaxSlots(-1, Overflow));
+	TestEqual(TEXT("To -1: MaxSlots stays"), Inv->MaxSlots, 0);
+
+	// Back up from nothing.
+	TestTrue(TEXT("To 3"), Inv->SetMaxSlots(3, Overflow));
+	TestEqual(TEXT("To 3: all empty"), Inv->GetFilledSlotCount(), 0);
+	if (TestEqual(TEXT("To 3: three slots"), Inv->GetSlotCount(), 3))
+	{
+		TestEqual(TEXT("To 3: the last knows its index"), Inv->InventorySlots.Items[2].SlotIndex, 2);
+	}
+
+	// A component that has no slots yet (play has not begun) gets them: BeginPlay then finds the size it wants.
+	UInventoryComponent* Fresh = NewObject<UInventoryComponent>();
+	Fresh->AddToRoot();
+	TestEqual(TEXT("A fresh component has no slots"), Fresh->GetSlotCount(), 0);
+	TestTrue(TEXT("A fresh component"), Fresh->SetMaxSlots(7, Overflow));
+	TestEqual(TEXT("A fresh component: MaxSlots set"), Fresh->MaxSlots, 7);
+	TestEqual(TEXT("A fresh component: seven slots"), Fresh->GetSlotCount(), 7);
+	Fresh->RemoveFromRoot();
+
+	// Only the server resizes.
+	{
+		CGFTesting::FTestGameInstance Game;
+		UInventoryComponent* Remote = NewObject<UInventoryComponent>(Game.SpawnRemoteOwner());
+		Remote->MaxSlots = 5;
+		TestFalse(TEXT("A client's call is refused"), Remote->SetMaxSlots(9, Overflow));
+		TestEqual(TEXT("A client's call: MaxSlots stays"), Remote->MaxSlots, 5);
+	}
+
+	Listener->RemoveFromRoot();
+	CleanupInventory(Inv);
 	return true;
 }
 

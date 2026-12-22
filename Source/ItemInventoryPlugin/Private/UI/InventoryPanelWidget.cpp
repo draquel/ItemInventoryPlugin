@@ -18,7 +18,9 @@ void UInventoryPanelWidget::NativeOnInitialized()
 
 void UInventoryPanelWidget::BuildWidgetTree()
 {
-	if (!WidgetTree)
+	// Idempotent: a widget made without a player context (a test's) is not initialized by the engine and builds on its
+	// first InitPanel.
+	if (!WidgetTree || GridPanel)
 	{
 		return;
 	}
@@ -55,8 +57,32 @@ void UInventoryPanelWidget::BuildWidgetTree()
 
 void UInventoryPanelWidget::InitPanel(UInventoryComponent* InInventory, int32 StartSlot)
 {
+	BuildWidgetTree();
+	if (BoundInventory)
+	{
+		BoundInventory->OnInventoryChanged.RemoveDynamic(this, &UInventoryPanelWidget::HandleInventoryChanged);
+	}
 	BoundInventory = InInventory;
 	CachedStartSlot = FMath::Max(0, StartSlot);
+	if (BoundInventory)
+	{
+		BoundInventory->OnInventoryChanged.AddUniqueDynamic(this, &UInventoryPanelWidget::HandleInventoryChanged);
+	}
+	RebuildSlots();
+}
+
+void UInventoryPanelWidget::HandleInventoryChanged()
+{
+	if (BoundInventory && BoundInventory->GetSlotCount() != BuiltSlotCount)
+	{
+		RebuildSlots();
+	}
+}
+
+void UInventoryPanelWidget::RebuildSlots()
+{
+	// The slots this machine has: the server's count once play began, the slots received on a client.
+	BuiltSlotCount = BoundInventory ? BoundInventory->GetSlotCount() : 0;
 
 	if (!GridPanel)
 	{
@@ -72,8 +98,7 @@ void UInventoryPanelWidget::InitPanel(UInventoryComponent* InInventory, int32 St
 		return;
 	}
 
-	const int32 MaxSlots = BoundInventory->MaxSlots;
-	const int32 NumSlotsToShow = MaxSlots - CachedStartSlot;
+	const int32 NumSlotsToShow = BuiltSlotCount - CachedStartSlot;
 
 	if (NumSlotsToShow <= 0)
 	{
@@ -92,7 +117,8 @@ void UInventoryPanelWidget::InitPanel(UInventoryComponent* InInventory, int32 St
 		const int32 Row = i / GridColumns;
 		const int32 Col = i % GridColumns;
 
-		UInventorySlotWidget* SlotWidget = CreateWidget<UInventorySlotWidget>(GetOwningPlayer(), ClassToUse);
+		// Owned by this panel: a slot has the panel's player, and a panel with no player (a test's) has slots too.
+		UInventorySlotWidget* SlotWidget = CreateWidget<UInventorySlotWidget>(this, ClassToUse);
 		if (SlotWidget)
 		{
 			SlotWidget->InitSlot(BoundInventory, InventorySlotIndex);
@@ -103,6 +129,20 @@ void UInventoryPanelWidget::InitPanel(UInventoryComponent* InInventory, int32 St
 			SlotWidgets.Add(SlotWidget);
 		}
 	}
+}
+
+void UInventoryPanelWidget::SetPanelTitle(const FText& Title)
+{
+	PanelTitle = Title;
+	if (TitleText)
+	{
+		TitleText->SetText(Title);
+	}
+}
+
+FText UInventoryPanelWidget::GetShownTitle() const
+{
+	return TitleText ? TitleText->GetText() : FText::GetEmpty();
 }
 
 void UInventoryPanelWidget::RefreshAllSlots()

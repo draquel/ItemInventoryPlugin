@@ -72,6 +72,12 @@ ItemInventoryPlugin/
    server RPC.
 8. **UI widgets are code-built** in `NativeOnInitialized()` (never `NativeConstruct()`), bind data with `Init*()`, and
    relay child slot delegates through the container; the player controller binds containers, not slots.
+9. **A container's inventory is reached only by being opened.** `UContainerComponent` marks its inventory
+   (`bReachedOnlyWhenOpened`): owning the actor does not count, and the server refuses the client requests sent through
+   that inventory itself. Items move between a player and an open container, and inside it, by `TryTransferItem` on
+   the player's own inventory, checked whole before anything changes. A new request that touches an inventory keeps
+   both rules (`RefusesItsOwnRequests`, `IsReachableBy`) and gets a case in `Test_InventoryAuthority.cpp`
+   (`ITEM_INVENTORY_SYSTEM.md`, "Containers").
 
 ## Build.cs Dependencies
 
@@ -98,4 +104,5 @@ PrivateDependencyModuleNames: UnrealEd, ItemInventoryPlugin, CommonGameFramework
   server's component with `CGFTesting::FRPCCall`). That covers the RPC bodies; replication itself (the fast array
   reaching a client, a client's move request and its refusal over the net driver) is the game module's
   `VoxelEngine.Replication.Framework`, a dedicated-server PIE test the in-editor gate runs (CommonGameFramework
-  `ARCHITECTURE.md` §3.1, D-CR23).
+  `ARCHITECTURE.md` §3.1, D-CR23). Containers: `ItemInventory.Container.*`, `ItemInventory.Transfer.*`; over a real
+  connection the game module's `VoxelEngine.Replication.Trunk`.
