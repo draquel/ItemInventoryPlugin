@@ -27,9 +27,6 @@
 // ---------------------------------------------------------------------------
 namespace RemoteStorageTestHelpers
 {
-	/** The in-process server's port. */
-	constexpr uint32 ServerPort = 18093;
-
 	/** Nothing listens on port 1 on a development machine: every request fails to connect. */
 	const TCHAR* UnreachableEndpoint = TEXT("http://127.0.0.1:1/g93");
 
@@ -68,9 +65,10 @@ namespace RemoteStorageTestHelpers
 	}
 
 	/**
-	 * A minimal HTTP/1.1 server for one inventory resource, /g93/<OwnerId> on ServerPort: records every POST body in
-	 * arrival order, answers the next POSTs with FailCodes (in order) before storing, and answers GET with what is stored
-	 * (404 when nothing is). One request per connection (it answers "Connection: close"). Stop it before release.
+	 * A minimal HTTP/1.1 server for one inventory resource, /g93/<OwnerId> on a port the system gives it (GetPort), so
+	 * that runs side by side never meet: records every POST body in arrival order, answers the next POSTs with FailCodes
+	 * (in order) before storing, and answers GET with what is stored (404 when nothing is). One request per connection
+	 * (it answers "Connection: close"). Stop it before release.
 	 */
 	struct FTestInventoryServer
 	{
@@ -83,7 +81,13 @@ namespace RemoteStorageTestHelpers
 			Stop();
 		}
 
-		/** @return False when the port could not be bound */
+		/** @return The port the server listens on; valid after Start returned true */
+		int32 GetPort() const
+		{
+			return Port;
+		}
+
+		/** @return False when no port could be bound */
 		bool Start(const FString& OwnerId)
 		{
 			ResourcePath = TEXT("/g93/") + OwnerId;
@@ -91,15 +95,17 @@ namespace RemoteStorageTestHelpers
 			TSharedRef<FInternetAddr> Address = Sockets->CreateInternetAddr();
 			bool bValidIp = false;
 			Address->SetIp(TEXT("127.0.0.1"), bValidIp);
-			Address->SetPort(ServerPort);
+			Address->SetPort(0); // any free port
 
 			ListenSocket = Sockets->CreateSocket(NAME_Stream, TEXT("G93TestServer"), false);
-			if (!ListenSocket || !ListenSocket->SetReuseAddr() || !ListenSocket->Bind(*Address) || !ListenSocket->Listen(8)
+			// No SetReuseAddr: on Windows it would let the bind share a port another process already listens on.
+			if (!ListenSocket || !ListenSocket->Bind(*Address) || !ListenSocket->Listen(8)
 				|| !ListenSocket->SetNonBlocking())
 			{
 				Stop();
 				return false;
 			}
+			Port = ListenSocket->GetPortNo();
 			TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FTestInventoryServer::Tick));
 			return true;
 		}
@@ -135,6 +141,7 @@ namespace RemoteStorageTestHelpers
 		};
 
 		FString ResourcePath;
+		int32 Port = 0;
 		FSocket* ListenSocket = nullptr;
 		TArray<FConnection> Connections;
 		FTSTicker::FDelegateHandle TickHandle;
@@ -355,7 +362,7 @@ bool FRemoteStorage_Retries::RunTest(const FString& Parameters)
 	}
 	Server->FailCodes = { 503, 503 };
 
-	URemoteItemStorage* Storage = MakeRemote(FString::Printf(TEXT("http://127.0.0.1:%u/g93"), ServerPort),
+	URemoteItemStorage* Storage = MakeRemote(FString::Printf(TEXT("http://127.0.0.1:%d/g93"), Server->GetPort()),
 		/*MaxRetries*/ 3, /*RetryDelaySeconds*/ 0.05f);
 	UStorageTestListener* Listener = MakeListener();
 	const TArray<FItemInstance> Items = { MakeItem(5) };
@@ -405,7 +412,7 @@ bool FRemoteStorage_LastSaveWins::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	URemoteItemStorage* Storage = MakeRemote(FString::Printf(TEXT("http://127.0.0.1:%u/g93"), ServerPort),
+	URemoteItemStorage* Storage = MakeRemote(FString::Printf(TEXT("http://127.0.0.1:%d/g93"), Server->GetPort()),
 		/*MaxRetries*/ 3, /*RetryDelaySeconds*/ 0.05f);
 	UStorageTestListener* Listener = MakeListener();
 

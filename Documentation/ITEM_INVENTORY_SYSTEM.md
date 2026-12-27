@@ -467,9 +467,9 @@ refused; a move request delivered to the server as an instance id and a slot, si
 to it, G96), `Queries.*`, `Filtering.*`, `Types.*` (with `Types.ItemInstance.Identical`,
 `Types.InventorySlot.ItemCountChangeIsAChange` and `Types.InventorySlot.FragmentEditIsAChange`, the comparison
 replication runs, G135 and G136), `Serialization.*`,
-`Storage.Blob.LocalRoundTrip`, `Storage.Remote.*` (G93, against a minimal HTTP server on a socket in the process, port
-18093, or a closed port: a save returns at once and reports later, retries after 503s, the last of overlapping saves lands and
-a load queued behind them reads it), `Storage.Subsystem.*` (SaveAll returns at once against an unreachable server and
+`Storage.Blob.LocalRoundTrip`, `Storage.Remote.*` (G93, against a minimal HTTP server on a socket in the process, on a
+port the system gives it, or a closed port: a save returns at once and reports later, retries after 503s, the last of
+overlapping saves lands and a load queued behind them reads it), `Storage.Subsystem.*` (SaveAll returns at once against an unreachable server and
 re-dirties on failure; the local backend saves and loads before returning), `ItemInventory.Loot.Distribution` (rolled counts against the entry weights), `Crafting.*`, `Tooltip.*`,
 `Container.*` (opening and its refusals, one container a player, each way it closes, the notices on the player's
 machine), `Transfer.*` (put, take, rearrange, merge, exchange, each refusal changing nothing, an item's fragments
